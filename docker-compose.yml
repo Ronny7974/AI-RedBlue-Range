@@ -1,0 +1,223 @@
+name: ai-redblue-range
+
+networks:
+  range_net:
+    ipam:
+      config:
+        - subnet: 10.10.0.0/24
+  srv_net:
+    ipam:
+      config:
+        - subnet: 10.20.0.0/24
+  telemetry_net:
+  data_net:
+  mgmt_net:
+
+services:
+  # -----------------------
+  # Range Plane (靶場服務)
+  # -----------------------
+  service-a:
+    image: hashicorp/http-echo:1.0.0
+    command: ["-listen=:8080", "-text=service-a ok"]
+    networks:
+      srv_net:
+        ipv4_address: 10.20.0.10
+
+  service-b:
+    image: hashicorp/http-echo:1.0.0
+    command: ["-listen=:8080", "-text=service-b ok"]
+    networks:
+      srv_net:
+        ipv4_address: 10.20.0.11
+
+  # 背景流量：讓你的遙測像真實環境（不是攻擊，只是噪音）
+  background-traffic:
+    image: alpine:3.20
+    networks:
+      range_net:
+        ipv4_address: 10.10.0.60
+    command:
+      - sh
+      - -lc
+      - |
+        set -eux
+        apk add --no-cache curl iproute2
+        ip route add 10.20.0.0/24 via 10.10.0.1 2>/dev/null || true
+        while true; do
+          curl -fsS http://10.20.0.10:8080 >/dev/null || true
+          sleep 2
+          curl -fsS http://10.20.0.11:8080 >/dev/null || true
+          sleep 3
+        done
+    depends_on: [gateway, service-a, service-b]
+    restart: unless-stopped
+
+
+  scenario-runner:
+    image: alpine:3.20
+    networks:
+      range_net:
+        ipv4_address: 10.10.0.50
+    volumes:
+      - ./scenarios:/scenarios:ro
+    command:
+      - sh
+      - -lc
+      - |
+        set -eux
+        apk add --no-cache curl iproute2
+        ip route add 10.20.0.0/24 via 10.10.0.1 2>/dev/null || true
+        echo "[scenario-runner] ready"
+        tail -f /dev/null
+    depends_on: [gateway, service-a, service-b]
+    restart: unless-stopped
+
+
+
+  # -----------------------
+  # Telemetry Plane (NDR)
+  # -----------------------
+  zeek:
+    image: zeek/zeek:8.0.5
+    networks: [srv_net]
+    volumes:
+      - ./data/zeek:/usr/local/zeek/logs
+    command: >
+      sh -lc '
+      /usr/local/zeek/bin/zeek -v;
+      /usr/local/zeek/bin/zeek -i eth0 local
+      '
+    cap_add: [NET_ADMIN, NET_RAW]
+    restart: unless-stopped
+  suricata:
+    image: jasonish/suricata:7.0
+    networks: [srv_net]
+    volumes:
+      - ./configs/suricata/suricata.yaml:/etc/suricata/suricata.yaml:ro
+      - ./data/suricata:/var/log/suricata
+    command: ["-c", "/etc/suricata/suricata.yaml", "-i", "eth0"]
+    cap_add: [NET_ADMIN, NET_RAW]
+    restart: unless-stopped
+
+
+  # -----------------------
+  # Data Plane (Search + Lake + DB)
+  # -----------------------
+  opensearch:
+    image: opensearchproject/opensearch:2.14.0
+    environment:
+      - discovery.type=single-node
+      - OPENSEARCH_JAVA_OPTS=${OPENSEARCH_JAVA_OPTS}
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_INITIAL_ADMIN_PASSWORD}
+      - plugins.security.disabled=true
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - ./data/opensearch:/usr/share/opensearch/data
+    networks: [data_net, mgmt_net]
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.14.0
+    environment:
+      - OPENSEARCH_HOSTS=["http://opensearch:9200"]
+      - DISABLE_SECURITY_DASHBOARDS_PLUGIN=true
+    networks: [mgmt_net]
+    ports:
+      - "5601:5601"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+
+  minio:
+    image: minio/minio:RELEASE.2024-10-29T16-01-48Z
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./data/minio:/data
+    networks: [data_net, mgmt_net]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+
+  postgres:
+    image: postgres:16
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    networks: [data_net, mgmt_net]
+    ports:
+      - "5432:5432"
+
+  qdrant:
+    image: qdrant/qdrant:v1.11.3
+    environment:
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY}
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    networks: [data_net, mgmt_net]
+    ports:
+      - "6333:6333"
+
+  # -----------------------
+  # Pipeline (Fluent Bit)
+  # -----------------------
+  fluent-bit:
+    image: fluent/fluent-bit:3.0
+    networks: [data_net, telemetry_net]
+    volumes:
+      - ./configs/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./data/zeek:/logs/zeek:ro
+      - ./data/suricata:/logs/suricata:ro
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    labels:
+      - "role=pipeline"
+
+  # -----------------------
+  # Blue AI Plane (占位服務)
+  # -----------------------
+  triage-api:
+    image: python:3.11-slim
+    networks: [mgmt_net, data_net]
+    command: ["sleep", "infinity"]
+    depends_on: [postgres, qdrant, opensearch]
+    labels:
+      - "role=blue"
+  gateway:
+    image: alpine:3.20
+    privileged: true
+    networks:
+      range_net:
+        ipv4_address: 10.10.0.1
+      srv_net:
+        ipv4_address: 10.20.0.1
+    command: >
+      sh -lc '
+      apk add --no-cache iptables iproute2;
+      sysctl -w net.ipv4.ip_forward=1;
+      # NAT：range_net -> srv_net
+      iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE;
+      iptables -A FORWARD -i eth0 -o eth1 -j ACCEPT;
+      iptables -A FORWARD -i eth1 -o eth0 -m state --state ESTABLISHED,RELATED -j ACCEPT;
+      echo "[gateway] ready";
+      tail -f /dev/null
+      '

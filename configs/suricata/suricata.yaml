@@ -1,0 +1,27 @@
+%YAML 1.1
+---
+
+vars:
+  address-groups:
+    HOME_NET: "[172.16.0.0/12,10.0.0.0/8,192.168.0.0/16]"
+    EXTERNAL_NET: "!$HOME_NET"
+
+outputs:
+  - fast:
+      enabled: yes
+      filename: fast.log
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      community-id: true
+
+logging:
+  default-log-level: notice
+
+af-packet:
+  - interface: eth0
+    threads: auto
+    cluster-type: cluster_flow
+    cluster-id: 99
+    defrag: yes
