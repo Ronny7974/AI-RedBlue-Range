@@ -15,13 +15,23 @@ outputs:
       filetype: regular
       filename: eve.json
       community-id: true
+      # Emit flow/http events so eve.json is populated even without alerts
+      types:
+        - alert
+        - http
+        - flow
 
 logging:
   default-log-level: notice
 
-af-packet:
+# af-packet (disabled): was failing to reopen interface in container
+# af-packet:
+#   - interface: eth0
+#     threads: auto
+#     cluster-type: cluster_flow
+#     cluster-id: 99
+#     defrag: yes
+
+# Use pcap for container-friendly capture
+pcap:
   - interface: eth0
-    threads: auto
-    cluster-type: cluster_flow
-    cluster-id: 99
-    defrag: yes

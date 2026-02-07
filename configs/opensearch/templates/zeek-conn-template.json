@@ -1,0 +1,98 @@
+{
+  "index_patterns": [
+    "zeek-conn-*"
+  ],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1
+    },
+    "mappings": {
+      "dynamic_templates": [
+        {
+          "strings_as_keyword": {
+            "match_mapping_type": "string",
+            "mapping": {
+              "type": "keyword"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "@timestamp": {
+          "type": "date"
+        },
+        "ts": {
+          "type": "double"
+        },
+        "uid": {
+          "type": "keyword"
+        },
+        "id_orig_h": {
+          "type": "ip"
+        },
+        "id_resp_h": {
+          "type": "ip"
+        },
+        "id_orig_p": {
+          "type": "integer"
+        },
+        "id_resp_p": {
+          "type": "integer"
+        },
+        "proto": {
+          "type": "keyword"
+        },
+        "service": {
+          "type": "keyword"
+        },
+        "duration": {
+          "type": "double"
+        },
+        "orig_bytes": {
+          "type": "long"
+        },
+        "resp_bytes": {
+          "type": "long"
+        },
+        "conn_state": {
+          "type": "keyword"
+        },
+        "local_orig": {
+          "type": "boolean"
+        },
+        "local_resp": {
+          "type": "boolean"
+        },
+        "missed_bytes": {
+          "type": "long"
+        },
+        "history": {
+          "type": "keyword"
+        },
+        "orig_pkts": {
+          "type": "long"
+        },
+        "orig_ip_bytes": {
+          "type": "long"
+        },
+        "resp_pkts": {
+          "type": "long"
+        },
+        "resp_ip_bytes": {
+          "type": "long"
+        },
+        "tunnel_parents": {
+          "type": "keyword"
+        },
+        "ip_proto": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Zeek conn.log index template"
+  }
+}

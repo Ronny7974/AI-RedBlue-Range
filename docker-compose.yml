@@ -2,21 +2,43 @@ name: ai-redblue-range
 
 networks:
   range_net:
+    driver: bridge
     ipam:
       config:
         - subnet: 10.10.0.0/24
+          gateway: 10.10.0.1
+
   srv_net:
+    driver: bridge
     ipam:
       config:
         - subnet: 10.20.0.0/24
+          gateway: 10.20.0.1
+
   telemetry_net:
-  data_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.40.0.0/24
+          gateway: 10.40.0.1
+
   mgmt_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.99.0.0/24
+          gateway: 10.99.0.1
+
+  # ✅ 你原本漏掉的 data_net
+  data_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.30.0.0/24
+          gateway: 10.30.0.1
+
 
 services:
-  # -----------------------
-  # Range Plane (靶場服務)
-  # -----------------------
   service-a:
     image: hashicorp/http-echo:1.0.0
     command: ["-listen=:8080", "-text=service-a ok"]
@@ -31,79 +53,67 @@ services:
       srv_net:
         ipv4_address: 10.20.0.11
 
-  # 背景流量：讓你的遙測像真實環境（不是攻擊，只是噪音）
   background-traffic:
     image: alpine:3.20
+    cap_add: [NET_ADMIN]
     networks:
       range_net:
         ipv4_address: 10.10.0.60
-    command:
-      - sh
-      - -lc
-      - |
-        set -eux
-        apk add --no-cache curl iproute2
-        ip route add 10.20.0.0/24 via 10.10.0.1 2>/dev/null || true
-        while true; do
-          curl -fsS http://10.20.0.10:8080 >/dev/null || true
-          sleep 2
-          curl -fsS http://10.20.0.11:8080 >/dev/null || true
-          sleep 3
-        done
+    command: >
+      sh -lc '
+      set -eux;
+      apk add --no-cache curl iproute2;
+      ip route add 10.20.0.0/24 via 10.10.0.254 2>/dev/null || true;
+      while true; do
+        curl -fsS http://10.20.0.10:8080 >/dev/null || true;
+        sleep 2;
+        curl -fsS http://10.20.0.11:8080 >/dev/null || true;
+        sleep 3;
+      done
+      '
     depends_on: [gateway, service-a, service-b]
     restart: unless-stopped
-
 
   scenario-runner:
     image: alpine:3.20
+    cap_add: [NET_ADMIN]
     networks:
       range_net:
         ipv4_address: 10.10.0.50
+    command: >
+      sh -lc '
+      set -eux;
+      apk add --no-cache curl iproute2;
+      ip route add 10.20.0.0/24 via 10.10.0.254 2>/dev/null || true;
+      echo "[scenario-runner] ready";
+      tail -f /dev/null
+      '
+    depends_on: [gateway, service-a, service-b]
+    restart: unless-stopped
+
+  zeek:
+    image: zeek/zeek:8.0.5
+    network_mode: "service:gateway"
     volumes:
-      - ./scenarios:/scenarios:ro
+      - ./data/zeek:/usr/local/zeek/logs
     command:
       - sh
       - -lc
       - |
-        set -eux
-        apk add --no-cache curl iproute2
-        ip route add 10.20.0.0/24 via 10.10.0.1 2>/dev/null || true
-        echo "[scenario-runner] ready"
-        tail -f /dev/null
-    depends_on: [gateway, service-a, service-b]
-    restart: unless-stopped
+        mkdir -p /usr/local/zeek/logs/current
+        cd /usr/local/zeek/logs/current
+        /usr/local/zeek/bin/zeek -C -i eth0 local
+    cap_add: [NET_RAW, NET_ADMIN]
 
-
-
-  # -----------------------
-  # Telemetry Plane (NDR)
-  # -----------------------
-  zeek:
-    image: zeek/zeek:8.0.5
-    networks: [srv_net]
-    volumes:
-      - ./data/zeek:/usr/local/zeek/logs
-    command: >
-      sh -lc '
-      /usr/local/zeek/bin/zeek -v;
-      /usr/local/zeek/bin/zeek -i eth0 local
-      '
-    cap_add: [NET_ADMIN, NET_RAW]
-    restart: unless-stopped
   suricata:
     image: jasonish/suricata:7.0
-    networks: [srv_net]
+    network_mode: "service:gateway"
     volumes:
-      - ./configs/suricata/suricata.yaml:/etc/suricata/suricata.yaml:ro
       - ./data/suricata:/var/log/suricata
-    command: ["-c", "/etc/suricata/suricata.yaml", "-i", "eth0"]
-    cap_add: [NET_ADMIN, NET_RAW]
-    restart: unless-stopped
+      - ./configs/suricata/suricata.yaml:/etc/suricata/suricata.yaml
+    command: ["-i", "eth0"]
+    cap_add: [NET_RAW, NET_ADMIN]
 
-
-  # -----------------------
-  # Data Plane (Search + Lake + DB)
-  # -----------------------
   opensearch:
     image: opensearchproject/opensearch:2.14.0
     environment:
@@ -120,7 +130,8 @@ services:
       - ./data/opensearch:/usr/share/opensearch/data
     networks: [data_net, mgmt_net]
     ports:
-      - "9200:9200"
+      # ✅ 管理面先只綁 localhost
+      - "127.0.0.1:9200:9200"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null || exit 1"]
       interval: 10s
@@ -134,7 +145,7 @@ services:
       - DISABLE_SECURITY_DASHBOARDS_PLUGIN=true
     networks: [mgmt_net]
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     depends_on:
       opensearch:
         condition: service_healthy
@@ -149,8 +160,8 @@ services:
       - ./data/minio:/data
     networks: [data_net, mgmt_net]
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
 
   postgres:
     image: postgres:16
@@ -162,7 +173,7 @@ services:
       - ./data/postgres:/var/lib/postgresql/data
     networks: [data_net, mgmt_net]
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
 
   qdrant:
     image: qdrant/qdrant:v1.11.3
@@ -172,16 +183,16 @@ services:
       - ./data/qdrant:/qdrant/storage
     networks: [data_net, mgmt_net]
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
 
-  # -----------------------
-  # Pipeline (Fluent Bit)
-  # -----------------------
   fluent-bit:
     image: fluent/fluent-bit:3.0
     networks: [data_net, telemetry_net]
     volumes:
       - ./configs/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./configs/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
+      - ./configs/fluent-bit/zeek_conn.lua:/fluent-bit/etc/zeek_conn.lua:ro
+      - ./configs/fluent-bit/zeek_http.lua:/fluent-bit/etc/zeek_http.lua:ro
       - ./data/zeek:/logs/zeek:ro
       - ./data/suricata:/logs/suricata:ro
     depends_on:
@@ -192,9 +203,6 @@ services:
     labels:
       - "role=pipeline"
 
-  # -----------------------
-  # Blue AI Plane (占位服務)
-  # -----------------------
   triage-api:
     image: python:3.11-slim
     networks: [mgmt_net, data_net]
@@ -202,22 +210,52 @@ services:
     depends_on: [postgres, qdrant, opensearch]
     labels:
       - "role=blue"
+
   gateway:
     image: alpine:3.20
     privileged: true
     networks:
       range_net:
-        ipv4_address: 10.10.0.1
+        ipv4_address: 10.10.0.254
       srv_net:
-        ipv4_address: 10.20.0.1
-    command: >
-      sh -lc '
-      apk add --no-cache iptables iproute2;
-      sysctl -w net.ipv4.ip_forward=1;
-      # NAT：range_net -> srv_net
-      iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE;
-      iptables -A FORWARD -i eth0 -o eth1 -j ACCEPT;
-      iptables -A FORWARD -i eth1 -o eth0 -m state --state ESTABLISHED,RELATED -j ACCEPT;
-      echo "[gateway] ready";
-      tail -f /dev/null
-      '
+        ipv4_address: 10.20.0.254
+    command:
+      - sh
+      - -lc
+      - |
+        set -eux
+
+        apk add --no-cache iptables iproute2
+
+        echo "[gateway] enable ip_forward"
+        sysctl -w net.ipv4.ip_forward=1
+
+        echo "[gateway] interfaces:"
+        ip -br a
+
+        RANGE_IF=eth0
+        SRV_IF=eth1
+        if ip -4 -o addr show dev eth0 | grep -q '10\\.20\\.0\\.254'; then
+          RANGE_IF=eth1
+          SRV_IF=eth0
+        fi
+
+
+        # ✅ 這裡一定要用 $$，不然會被 compose 替換成空字串
+        echo "[gateway] RANGE_IF=$$RANGE_IF SRV_IF=$$SRV_IF"
+
+        iptables -t nat -F
+        iptables -F FORWARD
+
+        # ✅ 這裡也要用 $$，不然 -o 會變成空介面
+        iptables -t nat -A POSTROUTING -s 10.10.0.0/24 -o "$$SRV_IF" -j MASQUERADE
+        iptables -A FORWARD -i "$$RANGE_IF" -o "$$SRV_IF" -j ACCEPT
+        iptables -A FORWARD -i "$$SRV_IF" -o "$$RANGE_IF" -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+        echo "[gateway] ready"
+        tail -f /dev/null
+    restart: unless-stopped
+
+
+
+

@@ -1,0 +1,10 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	known_services
+#open	2026-02-07-05-33-40
+#fields	ts	host	port_num	port_proto	service
+#types	time	addr	port	enum	set[string]
+1770442420.105065	10.20.0.10	8080	tcp	HTTP
+1770442422.109971	10.20.0.11	8080	tcp	HTTP

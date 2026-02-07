@@ -1,0 +1,12 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	known_hosts
+#open	2026-02-07-05-33-40
+#fields	ts	host
+#types	time	addr
+1770442420.105019	10.20.0.10
+1770442420.105019	10.10.0.60
+1770442422.109922	10.20.0.11
+1770444507.874597	10.10.0.50
